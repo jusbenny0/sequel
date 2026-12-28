@@ -938,6 +938,16 @@ describe 'SQLite STRICT and WITHOUT ROWID tables' do
     @db.drop_table?(:strict_without_rowid_table)
   end
 
+  it "keeps strict typing when dropping the primary key requires a rowid" do
+    @db.create_table(:strict_without_rowid_table, :strict=>true, :without_rowid=>true){integer :id, :primary_key=>true}
+    ds = @db[:strict_without_rowid_table]
+    ds.insert(:id=>1)
+    @db.alter_table(:strict_without_rowid_table){drop_constraint :pk, :type=>:primary_key}
+    ds.insert(:id=>1)
+    ds.select_order_map(:rowid).must_equal [1, 2]
+    proc{ds.insert(:id=>'a')}.must_raise Sequel::ConstraintViolation
+  end
+
   it "supports creation via both :strict and :without_rowid option" do
     @db = DB
     @db.create_table(:strict_without_rowid_table, :strict=>true, :without_rowid=>true) do
