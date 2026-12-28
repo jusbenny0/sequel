@@ -89,10 +89,9 @@ module Sequel
       # Use the index_list and index_info PRAGMAs to determine the indexes on the table.
       def indexes(table, opts=OPTS)
         m = output_identifier_meth
-        im = input_identifier_meth
+        schema, = schema_and_table(table)
         indexes = {}
-        table = table.value if table.is_a?(Sequel::SQL::Identifier)
-        metadata_dataset.with_sql("PRAGMA index_list(?)", im.call(table)).each do |r|
+        table_pragma_ds(:index_list, table).each do |r|
           if opts[:only_autocreated]
             # If specifically asked for only autocreated indexes, then return those an only those
             next unless r[:name].start_with?('sqlite_autoindex_')
@@ -108,7 +107,8 @@ module Sequel
           indexes[m.call(r[:name])] = {:unique=>r[:unique].to_i==1}
         end
         indexes.each do |k, v|
-          v[:columns] = metadata_dataset.with_sql("PRAGMA index_info(?)", im.call(k)).map(:name).map{|x| m.call(x)}
+          index = schema ? Sequel.qualify(schema, k) : Sequel.identifier(k)
+          v[:columns] = table_pragma_ds(:index_info, index).map(:name).map{|x| m.call(x)}
         end
         indexes
       end
@@ -190,12 +190,13 @@ module Sequel
 
       # Dataset used for parsing foreign key lists
       def _foreign_key_list_ds(table)
-        metadata_dataset.with_sql("PRAGMA foreign_key_list(?)", input_identifier_meth.call(table))
+        table_pragma_ds(:foreign_key_list, table)
       end
 
       # Dataset used for parsing schema
       def _parse_pragma_ds(table_name, opts)
-        metadata_dataset.with_sql("PRAGMA table_#{'x' if sqlite_version > 33100}info(?)".freeze, input_identifier_meth(opts[:dataset]).call(table_name))
+        table_name = Sequel.qualify(opts[:schema], table_name) if opts[:schema]
+        table_pragma_ds(sqlite_version > 33100 ? :table_xinfo : :table_info, table_name, opts[:dataset])
       end
 
       # Run all alter_table commands in a transaction.  This is technically only
@@ -327,7 +328,8 @@ module Sequel
         table = table.delete('`')
         (opts[:times]||1000).times do |i|
           table_name = "#{table}_backup#{i}"
-          return table_name unless table_exists?(table_name)
+          qualified_name = opts[:schema] ? Sequel.qualify(opts[:schema], table_name) : table_name
+          return table_name unless table_exists?(qualified_name)
         end
       end
 
@@ -373,12 +375,8 @@ module Sequel
 
       # Support creating STRICT AND/OR WITHOUT ROWID tables via :strict and :without_rowid options, and VIRTUAL tables with :using option.
       def create_table_sql(name, generator, options)
-        if options[:strict] && options[:without_rowid]
-          "#{super} STRICT, WITHOUT ROWID"
-        elsif options[:strict]
-          "#{super} STRICT"
-        elsif options[:without_rowid]
-          "#{super} WITHOUT ROWID"
+        if suffix = table_options_sql(options[:strict], options[:without_rowid])
+          "#{super}#{suffix}"
         elsif options[:using]
           "CREATE VIRTUAL TABLE#{' IF NOT EXISTS' if options[:if_not_exists]} #{create_table_table_name_sql(name, options)} USING #{options[:using]}"
         else
@@ -440,7 +438,17 @@ module Sequel
       # and renaming the new table to the existing table's name.
       def duplicate_table(table, opts=OPTS)
         remove_cached_schema(table)
+        if sqlite_version >= 33700 && (info = duplicate_table_info(table))
+          schema = info[:schema]
+          _, name = schema_and_table(table)
+          table = Sequel.qualify(schema, name)
+          strict = info[:strict].to_i == 1
+          without_rowid = info[:wr].to_i == 1
+        end
+
         def_columns = defined_columns_for(table)
+        # The schema parser assumes INTEGER PRIMARY KEY uses AUTOINCREMENT.
+        def_columns.each{|c| c.delete(:auto_increment)} if without_rowid
         old_columns = def_columns.map{|c| c[:name]}
         opts[:old_columns_proc].call(old_columns) if opts[:old_columns_proc]
 
@@ -452,6 +460,11 @@ module Sequel
         pks = def_columns.select{|c| c[:primary_key]}.
           sort_by!{|c| c[:primary_key_position].to_i}.
           map!{|c| c[:name]}
+
+        # SQLite requires a primary key for WITHOUT ROWID tables.
+        if without_rowid && pks.empty? && !constraints.any?{|c| c[:type] == :primary_key}
+          without_rowid = false
+        end
 
         if pks.length > 1
           constraints << {:type=>:primary_key, :columns=>pks}
@@ -504,20 +517,37 @@ module Sequel
         opts[:new_columns_proc].call(new_columns) if opts[:new_columns_proc]
 
         qt = quote_schema_table(table)
-        bt = quote_identifier(backup_table_name(qt))
+        backup = backup_table_name(schema ? quote_identifier(name) : qt, :schema=>schema)
+        bt = schema ? quote_schema_table(Sequel.qualify(schema, backup)) : quote_identifier(backup)
         a = [
-           "ALTER TABLE #{qt} RENAME TO #{bt}",
-           "CREATE TABLE #{qt}(#{def_columns_str})",
+           "ALTER TABLE #{qt} RENAME TO #{quote_identifier(backup)}",
+           "CREATE TABLE #{qt}(#{def_columns_str})#{table_options_sql(strict, without_rowid)}",
            "INSERT INTO #{qt}(#{dataset.send(:identifier_list, new_columns)}) SELECT #{dataset.send(:identifier_list, old_columns)} FROM #{bt}",
            "DROP TABLE #{bt}"
         ]
         indexes(table).each do |name, h|
           next if skip_indexes.include?(name)
           if (h[:columns].map(&:to_s) - new_columns).empty?
-            a << alter_table_sql(table, h.merge(:op=>:add_index, :name=>name))
+            # SQLite qualifies the index name instead of the table name in CREATE INDEX.
+            index_name = schema ? Sequel.lit(quote_schema_table(Sequel.qualify(schema, name))) : name
+            a << alter_table_sql(schema ? table.column : table, h.merge(:op=>:add_index, :name=>index_name))
           end
         end
         a
+      end
+
+      # Resolve an unqualified name in SQLite's search order: temp, main,
+      # then attached databases in the order they were attached.
+      def duplicate_table_info(table)
+        rows = table_pragma_ds(:table_list, table).all
+        return rows.first if rows.length <= 1
+
+        rows.find{|r| r[:schema] == 'temp'} ||
+          rows.find{|r| r[:schema] == 'main'} ||
+          begin
+            schemas = metadata_dataset.with_sql("PRAGMA database_list").map(:name)
+            rows.min_by{|r| schemas.index(r[:schema])}
+          end
       end
 
       # Does the reverse of on_delete_clause, eg. converts strings like +'SET NULL'+
@@ -591,6 +621,24 @@ module Sequel
       # Don't support SQLite error codes for exceptions by default.
       def sqlite_error_code(exception)
         nil
+      end
+
+      # SQL suffix for SQLite table options.
+      def table_options_sql(strict, without_rowid)
+        if strict && without_rowid
+          " STRICT, WITHOUT ROWID"
+        elsif strict
+          " STRICT"
+        elsif without_rowid
+          " WITHOUT ROWID"
+        end
+      end
+
+      # Dataset for a table or index PRAGMA, scoped to its schema if specified.
+      def table_pragma_ds(pragma, name, ds=nil)
+        schema, name = schema_and_table(name)
+        prefix = "#{quote_identifier(schema)}." if schema
+        metadata_dataset.with_sql("PRAGMA #{prefix}#{pragma}(?)", input_identifier_meth(ds).call(name))
       end
 
       # Backbone of the tables and views support.
