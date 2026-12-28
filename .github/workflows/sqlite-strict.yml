@@ -1,0 +1,49 @@
+name: SQLite table options
+on:
+  push:
+    branches:
+      - ci/rebase-1228-tests-only
+      - ci/rebase-1228-with-fix
+
+permissions:
+  contents: read
+
+jobs:
+  specs:
+    name: Ruby ${{ matrix.ruby }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        ruby: ['3.2', '4.0']
+    env:
+      SEQUEL_SQLITE_URL: 'sqlite:/'
+      BUNDLE_GEMFILE: .sqlite-ci.gemfile
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Define test dependencies
+        run: |
+          cat > "$BUNDLE_GEMFILE" <<'GEMFILE'
+          source 'https://rubygems.org'
+          gem 'activemodel'
+          gem 'bigdecimal'
+          gem 'csv'
+          gem 'json'
+          gem 'minitest', '~> 5.0'
+          gem 'minitest-global_expectations'
+          gem 'minitest-hooks', '>= 1.5.1'
+          gem 'nokogiri'
+          gem 'rake'
+          gem 'sqlite3'
+          gem 'tzinfo'
+          GEMFILE
+      - uses: ruby/setup-ruby@v1
+        with:
+          ruby-version: ${{ matrix.ruby }}
+          bundler-cache: true
+      - name: Report SQLite version
+        run: bundle exec ruby -r sqlite3 -e 'puts SQLite3::SQLITE_VERSION; abort "SQLite 3.37+ required" if Gem::Version.new(SQLite3::SQLITE_VERSION) < Gem::Version.new("3.37")'
+      - run: bundle exec rake spec_core spec_model spec_plugin
+      - run: bundle exec rake spec_sqlite
