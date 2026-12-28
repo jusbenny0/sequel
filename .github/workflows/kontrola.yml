@@ -1,0 +1,68 @@
+name: kontrola
+on:
+  push:
+    branches: ['ci/rebase-1228-matrix']
+permissions:
+  contents: read
+env:
+  BASE: d9fad0e052797812c363679886ebb59eae64ba8c
+defaults:
+  run:
+    shell: bash
+jobs:
+  t:
+    name: ${{ matrix.n }}
+    runs-on: ${{ matrix.os || 'ubuntu-24.04' }}
+    container: ${{ matrix.c }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: gem-latest, ruby: '3.4', gems: 'sqlite3', url: 'sqlite:/' }
+          - { n: gem-3.45, ruby: '3.3', gems: 'sqlite3:2.0.0', url: 'sqlite:/' }
+          - { n: gem-3.39, ruby: '3.1', gems: 'sqlite3:1.5.4', url: 'sqlite:/' }
+          - { n: jammy-3.37, c: 'ubuntu:22.04', url: 'sqlite:/' }
+          - { n: amalgalite, ruby: '3.4', gems: 'amalgalite', url: 'amalgalite:/' }
+          - { n: focal-3.31, c: 'ubuntu:20.04', url: 'sqlite:/' }
+          - { n: jdbc, ruby: 'jruby-9.4', gems: 'jdbc-sqlite3:3.32.3.3', url: 'jdbc:sqlite::memory:' }
+    env:
+      KURL: ${{ matrix.url }}
+      SEQUEL_SQLITE_URL: ${{ matrix.url }}
+    steps:
+      - if: matrix.c
+        run: |
+          apt-get update -qq
+          DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates ruby ruby-sqlite3 ruby-bigdecimal ruby-tzinfo tzdata rake >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates ruby ruby-sqlite3 ruby-tzinfo tzdata rake >/dev/null
+          gem install --no-document minitest:5.15.0 minitest-hooks minitest-global_expectations
+          git config --global --add safe.directory '*'
+      - uses: actions/checkout@v6
+        with: { persist-credentials: false, fetch-depth: 0 }
+      - if: ${{ !matrix.c }}
+        uses: ruby/setup-ruby@v1
+        with: { ruby-version: '${{ matrix.ruby }}' }
+      - if: ${{ !matrix.c }}
+        run: gem install --no-document minitest:5.25.5 minitest-hooks minitest-global_expectations tzinfo bigdecimal logger rake ${{ matrix.gems }}
+      - run: |
+          git worktree add -q ../base $BASE
+          mkdir -p out
+          set -o pipefail
+          ruby -W0 -I ../base/lib kontrola/matice.rb > out/base.txt
+          ruby -W0 -I lib kontrola/matice.rb > out/fix.txt
+          head -1 out/fix.txt; grep -c '^##' out/base.txt out/fix.txt
+          diff -U3 out/base.txt out/fix.txt > out/diff.txt || true
+          wc -l out/diff.txt
+      - if: always()
+        run: |
+          set +e
+          (cd ../base && ruby -W0 -I lib spec/adapters/sqlite_spec.rb) > out/spec-base.txt 2>&1; echo "base exit $?"
+          ruby -W0 -I lib spec/adapters/sqlite_spec.rb > out/spec-fix.txt 2>&1; F=$?; echo "fix exit $F"
+          cp spec/adapters/sqlite_spec.rb ../base/spec/adapters/sqlite_spec.rb
+          (cd ../base && ruby -W0 -I lib spec/adapters/sqlite_spec.rb) > out/spec-newtests-on-base.txt 2>&1; echo "new tests on base exit $?"
+          grep -aE "running sqlite|runs,|^SQLite.*\[|Error:$|Failure:$" out/spec-*.txt
+          rake spec_sqlite > out/rake-fix.txt 2>&1; R=$?; tail -5 out/rake-fix.txt
+          (cd ../base && git checkout -q -- . && rake spec_sqlite) > out/rake-base.txt 2>&1
+          grep -a 'runs,' out/rake-*.txt
+          exit $((F+R))
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: 'out-${{ matrix.n }}', path: out }
