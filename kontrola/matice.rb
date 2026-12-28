@@ -99,6 +99,7 @@ KINDS.each do |k, suf|
   sc("[#{k}] outer transaction, not rescued", ["CREATE TABLE t(id integer PRIMARY KEY, b text)#{suf}", "INSERT INTO t VALUES (1, 'x')"]){|db| db.transaction{db.alter_table(:t){set_column_type :b, String}}}
   sc("[#{k}] foreign_keys off", ["CREATE TABLE t(id integer PRIMARY KEY, b text)#{suf}", "INSERT INTO t VALUES (1, 'x')"], :foreign_keys=>false){|db| db.alter_table(:t){set_column_type :b, String}}
 end
+sc("[plain] existing failure rescued inside outer transaction", ["CREATE TABLE t(id integer PRIMARY KEY, b text)", "INSERT INTO t VALUES (1, 'x'), (2, 'x')"]){|db| db.transaction{begin db.alter_table(:t){add_unique_constraint [:b]} rescue puts "    rescued #{$!.class}" end}}
 sc("missing table", []){|db| db.alter_table(:nope){set_column_default :c, 5}}
 if S
   sc("create_table strict String", []){|db| db.create_table(:t, :strict=>true){String :a}}
@@ -107,7 +108,7 @@ end
 # mock databases reporting a new SQLite version
 [30903, 34000, 35500].each do |v|
   m = Sequel.mock(:host=>'sqlite'); m.instance_variable_set(:@sqlite_version, v)
-  m.fetch = {:name=>'c', :type=>'integer', :pk=>0, :hidden=>0, :notnull=>0}
+  m.fetch = proc{|q| q =~ /table_x?info/ ? {:name=>'c', :type=>'integer', :pk=>0, :hidden=>0, :notnull=>0} : (raise('none') if q =~ /_backup0/; [])}
   r = (m.alter_table(:t){set_column_default :c, 5}; 'OK') rescue "FAIL #{$!.class} #{$!.message}"
   puts "## mock #{v} #{r}", m.sqls.map{|s| "    #{s}"}
 end
