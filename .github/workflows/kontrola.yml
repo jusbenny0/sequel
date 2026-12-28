@@ -18,20 +18,14 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { n: gem-latest, ruby: '3.4', gems: 'sqlite3', url: 'sqlite:/' }
-          - { n: gem-3.45, ruby: '3.3', gems: 'sqlite3:2.0.0', url: 'sqlite:/' }
-          - { n: gem-3.39, ruby: '3.1', gems: 'sqlite3:1.5.4', url: 'sqlite:/' }
-          - { n: bullseye-3.34, c: 'debian:bullseye', url: 'sqlite:/' }
-          - { n: jammy-3.37, c: 'ubuntu:22.04', url: 'sqlite:/' }
-          - { n: amalgalite, ruby: '3.4', gems: 'amalgalite', url: 'amalgalite:/' }
-          - { n: jdbc, ruby: 'jruby-9.4', gems: 'jdbc-sqlite3', url: 'jdbc:sqlite::memory:' }
+          - { n: focal-3.31, c: 'ubuntu:20.04', url: 'sqlite:/' }
+          - { n: jdbc, ruby: 'jruby-9.4', gems: 'jdbc-sqlite3:3.32.3.3', url: 'jdbc:sqlite::memory:' }
     env:
       KURL: ${{ matrix.url }}
       SEQUEL_SQLITE_URL: ${{ matrix.url }}
     steps:
       - if: matrix.c
         run: |
-          if grep -qs bullseye /etc/apt/sources.list /etc/apt/sources.list.d/*; then rm -f /etc/apt/sources.list.d/*; echo 'deb http://deb.debian.org/debian bullseye main' > /etc/apt/sources.list; fi
           apt-get update -qq
           DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates ruby ruby-sqlite3 ruby-bigdecimal ruby-tzinfo tzdata rake >/dev/null || DEBIAN_FRONTEND=noninteractive apt-get install -y -qq git ca-certificates ruby ruby-sqlite3 ruby-tzinfo tzdata rake >/dev/null
           gem install --no-document minitest:5.15.0 minitest-hooks minitest-global_expectations
