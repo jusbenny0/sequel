@@ -1,6 +1,6 @@
 === master
 
-* Preserve STRICT and WITHOUT ROWID when rebuilding SQLite tables during ALTER TABLE (jusbenny0)
+* Preserve STRICT and WITHOUT ROWID when emulating ALTER TABLE on SQLite 3.37 and later (jusbenny0)
 
 * Use the proleptic gregorian calendar when parsing Date/DateTime in string_date_time extension (basil-k-aji-dev) (#2414)
 
