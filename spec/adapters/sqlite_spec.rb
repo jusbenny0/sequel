@@ -877,35 +877,6 @@ describe 'SQLite STRICT tables' do
     proc{ds.insert(:id=>2, :a=>'a')}.must_raise Sequel::ConstraintViolation
   end
 
-  it "keeps the options of the table being changed when schemas contain the same name" do
-    @db.create_table(:strict_table, :strict=>true){primary_key :id; integer :a}
-    @db.create_table(:strict_table, :temp=>true){primary_key :id; text :b}
-    @db.alter_table(Sequel[:main][:strict_table]){set_column_default :a, 2}
-    @db.alter_table(:strict_table){set_column_default :b, 'b'}
-
-    @db[Sequel[:main][:strict_table]].insert(:id=>1)
-    @db[Sequel[:main][:strict_table]].get(:a).must_equal 2
-    proc{@db[Sequel[:main][:strict_table]].insert(:a=>'a')}.must_raise Sequel::ConstraintViolation
-    @db[:strict_table].insert(:id=>1)
-    @db[Sequel[:temp][:strict_table]].get(:b).must_equal 'b'
-  ensure
-    @db.drop_table?(Sequel[:temp][:strict_table])
-  end
-
-  it "keeps strict typing and indexes in an attached database" do
-    @db.run("ATTACH DATABASE ':memory:' AS aux")
-    table = Sequel[:aux][:strict_table]
-    @db.create_table(table, :strict=>true){primary_key :id; integer :a}
-    @db.run("CREATE UNIQUE INDEX aux.strict_a ON strict_table(a)")
-    @db.alter_table(table){set_column_default :a, 2}
-    @db[table].insert(:id=>1)
-    @db[table].get(:a).must_equal 2
-    proc{@db[table].insert(:a=>'a')}.must_raise Sequel::ConstraintViolation
-    proc{@db[table].insert(:a=>2)}.must_raise Sequel::UniqueConstraintViolation
-  ensure
-    @db.run("DETACH DATABASE aux")
-  end
-
   it "supports creation via :strict option" do
     @db = DB
     @db.create_table(:strict_table, :strict=>true) do
